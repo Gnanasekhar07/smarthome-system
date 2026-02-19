@@ -1,0 +1,97 @@
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include "DHT.h"
+
+#define DHTPIN 15
+#define DHTTYPE DHT22
+
+const char* ssid = "Wokwi-GUEST";
+const char* password = "";
+
+// HTTPS URL
+const char* serverName = "https://edge-backend-y5ss.onrender.com/sensor-data";
+
+DHT dht(DHTPIN, DHTTYPE);
+
+float calculateHeatIndex(float T, float H) {
+  return -8.784695 + 
+         1.61139411 * T + 
+         2.338549 * H - 
+         0.14611605 * T * H - 
+         0.012308094 * T * T - 
+         0.016424828 * H * H + 
+         0.002211732 * T * T * H + 
+         0.00072546 * T * H * H - 
+         0.000003582 * T * T * H * H;
+}
+
+String classifyEnvironment(float heatIndex) {
+  if (heatIndex < 30) return "Normal";
+  else if (heatIndex < 40) return "Warm";
+  else return "High Risk";
+}
+
+void setup() {
+  Serial.begin(115200);
+  dht.begin();
+
+  WiFi.begin(ssid, password);
+  Serial.print("Connecting to WiFi");
+
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(1000);
+    Serial.print(".");
+  }
+
+  Serial.println("\nConnected to WiFi!");
+}
+
+void loop() {
+
+  float humidity = dht.readHumidity();
+  float temperature = dht.readTemperature();
+
+  if (isnan(humidity) || isnan(temperature)) {
+    Serial.println("Sensor error!");
+    delay(2000);
+    return;
+  }
+
+  float heatIndex = calculateHeatIndex(temperature, humidity);
+  String status = classifyEnvironment(heatIndex);
+
+  Serial.println("Sending data to Render...");
+
+  WiFiClientSecure client;
+  client.setInsecure();  // Disable certificate validation (for testing)
+
+  HTTPClient https;
+  https.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  https.begin(client, serverName);
+  https.addHeader("Content-Type", "application/json");
+  https.setTimeout(10000);
+
+  String json = "{";
+  json += "\"temperature\":" + String(temperature, 2) + ",";
+  json += "\"humidity\":" + String(humidity, 2) + ",";
+  json += "\"heatIndex\":" + String(heatIndex, 2) + ",";
+  json += "\"status\":\"" + status + "\"";
+  json += "}";
+
+  int httpResponseCode = https.POST(json);
+
+  Serial.print("HTTP Response code: ");
+  Serial.println(httpResponseCode);
+
+  if (httpResponseCode > 0) {
+    String response = https.getString();
+    Serial.println("Server Response: " + response);
+  } else {
+    Serial.println("Request Failed!");
+  }
+
+  https.end();
+
+  delay(5000);
+}
